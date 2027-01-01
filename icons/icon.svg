@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="OffDraft icon">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <path d="M144 156h156c16 0 28 12 28 28v32h-36v-20H168v184h124v-44h36v52c0 16-12 28-28 28H144c-16 0-28-12-28-28V184c0-16 12-28 28-28z" fill="#e2e8f0"/>
+  <path d="M196 232h88v24h-88zm0 52h64v24h-64z" fill="#94a3b8"/>
+  <path d="M362 178l34 34-126 126-48 14 14-48L362 178z" fill="url(#accent)"/>
+  <circle cx="386" cy="154" r="18" fill="#10b981"/>
+</svg>

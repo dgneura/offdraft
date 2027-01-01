@@ -1,0 +1,73 @@
+name: Validate and Deploy OffDraft to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify JS syntax and JSON validity
+        run: |
+          node --check app.js
+          node --check worker.js
+          node --check sw.js
+          node --check coi-serviceworker.js
+          node -e "JSON.parse(require('fs').readFileSync('manifest.json', 'utf8'))"
+
+      - name: Check relative-path safety for GitHub Pages subpath hosting
+        run: |
+          node -e '
+            const fs = require("fs");
+            const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            if (!manifest.start_url.startsWith("./") || !manifest.scope.startsWith("./")) {
+              throw new Error("manifest.json start_url and scope must be ./-relative");
+            }
+            const html = fs.readFileSync("index.html", "utf8");
+            if (/(src|href)="\/(?!\/)/.test(html)) {
+              throw new Error("index.html contains root-absolute asset paths");
+            }
+            console.log("Relative path check passed.");
+          '
+
+  deploy:
+    needs: validate
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "."
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

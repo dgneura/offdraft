@@ -1,0 +1,22 @@
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Node / test artifacts (not used in static production site)
+node_modules/
+npm-debug.log*
+playwright-report/
+test-results/
+tmp/
+.cache/
