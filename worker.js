@@ -17,14 +17,38 @@ env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.useWasmCache = true;
 
+const USER_AGENT = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+const IS_MOBILE_DEVICE =
+  /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(USER_AGENT) ||
+  (typeof navigator !== 'undefined' &&
+    navigator.maxTouchPoints > 1 &&
+    /Macintosh/i.test(USER_AGENT));
+const LOW_DEVICE_MEMORY =
+  typeof navigator !== 'undefined' &&
+  typeof navigator.deviceMemory === 'number' &&
+  navigator.deviceMemory <= 4;
+const USE_LOW_MEM_MODE = IS_MOBILE_DEVICE || LOW_DEVICE_MEMORY;
+
 if (env.backends?.onnx?.wasm) {
   const hwThreads =
     typeof navigator !== 'undefined' && navigator.hardwareConcurrency
       ? navigator.hardwareConcurrency
       : 4;
-  env.backends.onnx.wasm.numThreads = self.crossOriginIsolated
-    ? Math.min(4, Math.max(1, hwThreads))
-    : 1;
+  env.backends.onnx.wasm.proxy = false;
+  env.backends.onnx.wasm.numThreads =
+    !IS_MOBILE_DEVICE && self.crossOriginIsolated
+      ? Math.min(4, Math.max(1, hwThreads))
+      : 1;
+
+  // On mobile devices, prefer the lighter non-asyncify WASM runtime to save RAM.
+  if (IS_MOBILE_DEVICE) {
+    const ortVersion = env.backends.onnx.versions?.web || '1.31.1';
+    const base = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ortVersion}/dist/`;
+    env.backends.onnx.wasm.wasmPaths = {
+      mjs: `${base}ort-wasm-simd-threaded.mjs`,
+      wasm: `${base}ort-wasm-simd-threaded.wasm`
+    };
+  }
 }
 
 const DEFAULT_TASK = 'text2text-generation';
@@ -37,6 +61,7 @@ const MODEL_CATALOG = [
     task: DEFAULT_TASK,
     dtype: 'q8',
     license: 'MIT',
+    mobileSafe: true,
     approxSizeBytes: 95 * 1024 * 1024,
     supportsModes: ['grammar', 'paraphrase', 'formal', 'simplify', 'fluency'],
     description:
@@ -56,6 +81,7 @@ const MODEL_CATALOG = [
     task: DEFAULT_TASK,
     dtype: 'q8',
     license: 'Apache-2.0',
+    mobileSafe: true,
     approxSizeBytes: 93 * 1024 * 1024,
     supportsModes: ['grammar', 'paraphrase', 'formal', 'simplify', 'fluency'],
     description:
@@ -75,10 +101,11 @@ const MODEL_CATALOG = [
     task: DEFAULT_TASK,
     dtype: 'q8',
     license: 'CC-BY-NC-SA-4.0',
+    mobileSafe: false,
     approxSizeBytes: 242 * 1024 * 1024,
     supportsModes: ['grammar', 'fluency'],
     description:
-      'Larger T5-Base model (~242 MB, Non-Commercial license). Stronger grammar and fluency accuracy on complex academic sentences.',
+      'Larger T5-Base model (~242 MB, Non-Commercial license, desktop recommended). Stronger grammar and fluency accuracy on complex academic sentences.',
     prompts: {
       grammar: 'grammar:',
       paraphrase: 'grammar:',
@@ -101,16 +128,20 @@ function getModelSpec(modelId) {
 }
 
 function getRuntimeCapabilities() {
-  const hasWebGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
+  const hasWebGPU = !IS_MOBILE_DEVICE && typeof navigator !== 'undefined' && 'gpu' in navigator;
   const isolated = Boolean(self.crossOriginIsolated);
   return {
     hasWebGPU,
+    isMobile: IS_MOBILE_DEVICE,
+    lowMemMode: USE_LOW_MEM_MODE,
     crossOriginIsolated: isolated,
-    wasmThreads: isolated ? (env.backends?.onnx?.wasm?.numThreads || 1) : 1
+    wasmThreads: env.backends?.onnx?.wasm?.numThreads || 1
   };
 }
 
 async function detectPreferredDevice() {
+  // On mobile phones, skip speculative WebGPU for quantized T5 to avoid GPU/CPU OOM crashes.
+  if (IS_MOBILE_DEVICE) return 'wasm';
   if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
     try {
       const adapter = await navigator.gpu.requestAdapter();
@@ -124,7 +155,19 @@ async function detectPreferredDevice() {
 
 function formatBackendLabel(device) {
   if (device === 'webgpu') return 'WebGPU';
-  return self.crossOriginIsolated ? 'WASM (Multi-Thread)' : 'WASM (Single-Thread)';
+  if (IS_MOBILE_DEVICE) return 'WASM (Mobile Safe)';
+  return self.crossOriginIsolated && (env.backends?.onnx?.wasm?.numThreads || 1) > 1
+    ? 'WASM (Multi-Thread)'
+    : 'WASM (Single-Thread)';
+}
+
+function getSessionOptions() {
+  if (!USE_LOW_MEM_MODE) return {};
+  return {
+    enableCpuMemArena: false,
+    enableMemPattern: false,
+    executionMode: 'sequential'
+  };
 }
 
 async function checkModelCached(spec) {
@@ -215,6 +258,7 @@ async function loadPipelineWithFallback(spec, { onProgress }) {
       const pipe = await pipeline(spec.task, spec.id, {
         dtype: spec.dtype,
         device,
+        session_options: getSessionOptions(),
         progress_callback: onProgress
       });
       return { pipe, device };
@@ -428,10 +472,15 @@ async function handleWipeAllModels() {
 function buildGenerationParams(variation, sentenceText) {
   const level = Math.max(1, Math.min(5, Number(variation) || 1));
   const wordCount = sentenceText.trim().split(/\s+/).filter(Boolean).length;
-  const maxNewTokens = Math.min(256, Math.max(48, Math.ceil(wordCount * 2.4) + 24));
+  const capTokens = USE_LOW_MEM_MODE ? 128 : 256;
+  const maxNewTokens = Math.min(capTokens, Math.max(40, Math.ceil(wordCount * 2.2) + 20));
 
   const presets = {
-    1: { do_sample: false, num_beams: 2, repetition_penalty: 1.05 },
+    1: {
+      do_sample: false,
+      num_beams: USE_LOW_MEM_MODE ? 1 : 2,
+      repetition_penalty: 1.05
+    },
     2: { do_sample: true, temperature: 0.45, top_k: 25, repetition_penalty: 1.08 },
     3: { do_sample: true, temperature: 0.65, top_k: 35, repetition_penalty: 1.12 },
     4: { do_sample: true, temperature: 0.85, top_k: 45, repetition_penalty: 1.18 },
@@ -475,7 +524,8 @@ async function runWithWebGpuSafeFallback(spec, prompt, genOptions) {
       await disposeActivePipeline();
       activePipeline = await pipeline(spec.task, spec.id, {
         dtype: spec.dtype,
-        device: 'wasm'
+        device: 'wasm',
+        session_options: getSessionOptions()
       });
       activeModelId = spec.id;
       activeDevice = 'wasm';
@@ -505,8 +555,8 @@ async function handleRunRewrite({ runId, modelId, mode, variation, sentences }) 
   try {
     const total = sentences.length;
     for (let i = 0; i < total; i++) {
-      // Yield to worker event loop so incoming CANCEL messages execute promptly.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Yield to worker event loop (longer on mobile so GC & UI events breathe).
+      await new Promise((resolve) => setTimeout(resolve, USE_LOW_MEM_MODE ? 20 : 0));
 
       if (cancelledRuns.has(runId)) {
         cancelledRuns.delete(runId);

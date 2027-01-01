@@ -1,9 +1,9 @@
 /**
  * OffDraft Main UI Controller
  *
- * Manages the dual-pane editor, localStorage draft persistence, sentence
- * splitting/reassembly, bounded word-level diff rendering, worker messaging,
- * ModelRegistry UI modal, and offline PWA Service Worker registration.
+ * Manages the guided 3-step workflow, dual-pane editor, localStorage draft
+ * persistence, sentence splitting/reassembly, bounded word-level diff
+ * rendering, worker messaging, ModelRegistry UI modal, and offline PWA SW.
  */
 
 const STORAGE_KEYS = Object.freeze({
@@ -12,8 +12,15 @@ const STORAGE_KEYS = Object.freeze({
   mode: 'offdraft:mode',
   variation: 'offdraft:variation',
   diff: 'offdraft:diff',
-  selectedModel: 'offdraft:selectedModel'
+  selectedModel: 'offdraft:selectedModel',
+  guideHidden: 'offdraft:guideHidden'
 });
+
+const IS_MOBILE_CLIENT =
+  /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+    navigator.userAgent || ''
+  ) ||
+  (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent || ''));
 
 const VARIATION_LABELS = Object.freeze({
   1: '1 · Exact',
@@ -23,11 +30,21 @@ const VARIATION_LABELS = Object.freeze({
   5: '5 · Bold'
 });
 
+const MODE_DESCRIPTIONS = Object.freeze({
+  grammar: 'Fixes spelling, verb agreement, and punctuation while keeping your voice.',
+  paraphrase: 'Rewrites sentences with fresh wording while preserving your meaning.',
+  formal: 'Polishes casual phrasing into a clear academic or professional tone.',
+  simplify: 'Breaks down wordy sentences into shorter, easier-to-read English.',
+  fluency: 'Smooths awkward phrasing so sentences read naturally.'
+});
+
 const SAMPLE_TEXTS = Object.freeze({
   grammar:
     "Me and my team was working very hard on the science project yesterday, but the results doesn't look completely right. We has tried several different methods, however none of them gave us an accurate answer yet.",
   essay:
-    "Many students struggle with academic writing because they try to sound overly complicated instead of focusing on clear arguments. When you write shorter and more direct sentences, your reader can follow your evidence much easier. Good editing don't happen on the first draft, so reviewing every paragraph carefully is essential."
+    "Many students struggle with academic writing because they try to sound overly complicated instead of focusing on clear arguments. When you write shorter and more direct sentences, your reader can follow your evidence much easier. Good editing don't happen on the first draft, so reviewing every paragraph carefully is essential.",
+  email:
+    "Hey, can you send me the notes asap? I really need them for the test tomorrow and I forgot to write down the last part."
 });
 
 const ABBREVIATIONS = new Set([
@@ -58,9 +75,27 @@ const elements = {
   networkBadge: document.getElementById('network-badge'),
   openModelsBtn: document.getElementById('open-models-btn'),
   modelsCountPill: document.getElementById('models-count-pill'),
+  openHelpBtn: document.getElementById('open-help-btn'),
   themeToggleBtn: document.getElementById('theme-toggle-btn'),
   wipeDataBtn: document.getElementById('wipe-data-btn'),
+  flowGuide: document.getElementById('flow-guide'),
+  flowCollapsedBar: document.getElementById('flow-collapsed-bar'),
+  flowCollapsedSummary: document.getElementById('flow-collapsed-summary'),
+  toggleGuideBtn: document.getElementById('toggle-guide-btn'),
+  expandGuideBtn: document.getElementById('expand-guide-btn'),
+  flowStep1: document.getElementById('flow-step-1'),
+  flowStep2: document.getElementById('flow-step-2'),
+  flowStep3: document.getElementById('flow-step-3'),
+  flowNum1: document.getElementById('flow-num-1'),
+  flowNum2: document.getElementById('flow-num-2'),
+  flowNum3: document.getElementById('flow-num-3'),
+  flowSub1: document.getElementById('flow-sub-1'),
+  flowSub2: document.getElementById('flow-sub-2'),
+  flowSub3: document.getElementById('flow-sub-3'),
+  flowStep1Btn: document.getElementById('flow-step-1-btn'),
+  flowStep2Btn: document.getElementById('flow-step-2-btn'),
   modePills: Array.from(document.querySelectorAll('.mode-pill')),
+  modeDescription: document.getElementById('mode-description'),
   modeModelHint: document.getElementById('mode-model-hint'),
   variationSlider: document.getElementById('variation-slider'),
   variationLabel: document.getElementById('variation-label'),
@@ -68,12 +103,15 @@ const elements = {
   rewriteBtnLabel: document.getElementById('rewrite-btn-label'),
   cancelBtn: document.getElementById('cancel-btn'),
   inputText: document.getElementById('input-text'),
+  inputEmptyOverlay: document.getElementById('input-empty-overlay'),
   autosaveIndicator: document.getElementById('autosave-indicator'),
+  pasteInputBtn: document.getElementById('paste-input-btn'),
   clearInputBtn: document.getElementById('clear-input-btn'),
   sampleBtns: Array.from(document.querySelectorAll('.sample-btn')),
   inputStats: document.getElementById('input-stats'),
   activeModelChip: document.getElementById('active-model-chip'),
   diffToggleBtn: document.getElementById('diff-toggle-btn'),
+  cleanToggleBtn: document.getElementById('clean-toggle-btn'),
   copyOutputBtn: document.getElementById('copy-output-btn'),
   acceptOutputBtn: document.getElementById('accept-output-btn'),
   exportTxtBtn: document.getElementById('export-txt-btn'),
@@ -95,6 +133,9 @@ const elements = {
   storageEstimateText: document.getElementById('storage-estimate-text'),
   storagePersistBadge: document.getElementById('storage-persist-badge'),
   storageMeterFill: document.getElementById('storage-meter-fill'),
+  helpModal: document.getElementById('help-modal'),
+  closeHelpBtn: document.getElementById('close-help-btn'),
+  closeHelpDoneBtn: document.getElementById('close-help-done-btn'),
   wipeModal: document.getElementById('wipe-modal'),
   closeWipeBtn: document.getElementById('close-wipe-btn'),
   cancelWipeBtn: document.getElementById('cancel-wipe-btn'),
@@ -115,16 +156,19 @@ const state = {
   variation: Number(readStorage(STORAGE_KEYS.variation, '2')) || 2,
   diffView: readStorage(STORAGE_KEYS.diff, 'true') !== 'false',
   preferredModelId: readStorage(STORAGE_KEYS.selectedModel, 'TeXlyre/grammar-t5-small-onnx'),
+  guideHidden: readStorage(STORAGE_KEYS.guideHidden, 'false') === 'true',
   isInferring: false,
   activeRunId: null,
   runSegments: [],
   runOutputSentences: [],
   runSourceText: '',
   outputText: '',
+  lastDiffCounts: null,
   pendingAutoRunAfterLoad: false
 };
 
 let draftSaveTimer = null;
+let copyFeedbackTimer = null;
 let runCounter = 0;
 
 function readStorage(key, fallback) {
@@ -167,12 +211,24 @@ function showToast(message, tone = 'neutral') {
   }, 3400);
 }
 
+function getCachedPreferredModel() {
+  return (
+    state.catalog.find((m) => m.id === state.preferredModelId && m.cached) ||
+    state.catalog.find((m) => m.cached) ||
+    null
+  );
+}
+
 function updateNetworkStatus() {
   const online = navigator.onLine;
   elements.networkBadge.dataset.online = String(online);
   elements.networkBadge.textContent = online ? 'Online' : 'Offline Mode';
   if (state.activeModelId && !state.isInferring && !state.busyModelId) {
     updateTopStatus('ready', 'Running locally offline');
+  }
+  updateFlowGuide();
+  if (!state.outputText.trim()) {
+    renderOutputSurface();
   }
 }
 
@@ -198,6 +254,11 @@ function updateBackendDisplay() {
   }
 }
 
+function updateModeDescription(modeKey = state.selectedMode) {
+  elements.modeDescription.textContent =
+    MODE_DESCRIPTIONS[modeKey] || MODE_DESCRIPTIONS.grammar;
+}
+
 function updateModeHint() {
   const targetId = state.activeModelId || state.preferredModelId;
   const spec = state.catalog.find((m) => m.id === targetId);
@@ -213,11 +274,112 @@ function updateModeHint() {
   }
 }
 
+function applyGuideVisibility() {
+  elements.flowGuide.hidden = state.guideHidden;
+  elements.flowCollapsedBar.hidden = !state.guideHidden;
+}
+
+function setStepClass(el, numEl, stepNum, status) {
+  el.classList.remove('is-current', 'is-done');
+  if (status === 'done') {
+    el.classList.add('is-done');
+    numEl.textContent = '✓';
+  } else if (status === 'current') {
+    el.classList.add('is-current');
+    numEl.textContent = String(stepNum);
+  } else {
+    numEl.textContent = String(stepNum);
+  }
+}
+
+function updateFlowGuide() {
+  applyGuideVisibility();
+
+  const activeModel = state.catalog.find((m) => m.id === state.activeModelId);
+  const cachedModel = getCachedPreferredModel();
+  const hasDraft = Boolean(elements.inputText.value.trim());
+  const hasOutput = Boolean(state.outputText.trim());
+
+  // Step 1: Model readiness
+  if (state.busyModelId) {
+    const prog = state.downloadProgress[state.busyModelId];
+    setStepClass(elements.flowStep1, elements.flowNum1, 1, 'current');
+    elements.flowSub1.textContent =
+      prog && prog.stage === 'downloading'
+        ? `Downloading (${prog.progress.toFixed(0)}%)...`
+        : 'Loading model into memory...';
+    elements.flowStep1Btn.textContent = 'View Progress';
+    elements.flowStep1Btn.disabled = false;
+  } else if (activeModel) {
+    setStepClass(elements.flowStep1, elements.flowNum1, 1, 'done');
+    elements.flowSub1.textContent = `${activeModel.name} ready`;
+    elements.flowStep1Btn.textContent = 'Change';
+    elements.flowStep1Btn.className = 'btn btn-ghost btn-xs';
+    elements.flowStep1Btn.disabled = false;
+  } else if (cachedModel) {
+    setStepClass(elements.flowStep1, elements.flowNum1, 1, 'current');
+    elements.flowSub1.textContent = `${cachedModel.name} cached offline`;
+    elements.flowStep1Btn.textContent = 'Load Now';
+    elements.flowStep1Btn.className = 'btn btn-primary btn-xs';
+    elements.flowStep1Btn.disabled = false;
+  } else {
+    setStepClass(elements.flowStep1, elements.flowNum1, 1, 'current');
+    elements.flowSub1.textContent = navigator.onLine
+      ? 'Download once (~93 MB) for offline use'
+      : 'Offline — connect once to download';
+    elements.flowStep1Btn.textContent = 'Choose Model';
+    elements.flowStep1Btn.className = 'btn btn-primary btn-xs';
+    elements.flowStep1Btn.disabled = false;
+  }
+
+  // Step 2: Draft input
+  if (hasDraft) {
+    setStepClass(elements.flowStep2, elements.flowNum2, 2, 'done');
+    const words = elements.inputText.value.trim().split(/\s+/).length;
+    elements.flowSub2.textContent = `${words} word${words === 1 ? '' : 's'} ready locally`;
+    elements.flowStep2Btn.hidden = true;
+  } else {
+    setStepClass(
+      elements.flowStep2,
+      elements.flowNum2,
+      2,
+      activeModel || cachedModel ? 'current' : 'pending'
+    );
+    elements.flowSub2.textContent = 'Paste text or try a sample';
+    elements.flowStep2Btn.hidden = false;
+  }
+
+  // Step 3: Output & review
+  if (state.isInferring) {
+    setStepClass(elements.flowStep3, elements.flowNum3, 3, 'current');
+    elements.flowSub3.textContent = 'Processing sentences locally...';
+  } else if (hasOutput) {
+    setStepClass(elements.flowStep3, elements.flowNum3, 3, 'done');
+    if (state.lastDiffCounts && state.lastDiffCounts.added + state.lastDiffCounts.removed > 0) {
+      elements.flowSub3.textContent = `+${state.lastDiffCounts.added} / -${state.lastDiffCounts.removed} changes — review & accept`;
+    } else {
+      elements.flowSub3.textContent = 'Output ready — review or copy';
+    }
+  } else if ((activeModel || cachedModel) && hasDraft) {
+    setStepClass(elements.flowStep3, elements.flowNum3, 3, 'current');
+    elements.flowSub3.textContent = 'Click Check & Rewrite to run';
+  } else {
+    setStepClass(elements.flowStep3, elements.flowNum3, 3, 'pending');
+    elements.flowSub3.textContent = 'Pick a mode and click Check & Rewrite';
+  }
+
+  elements.flowCollapsedSummary.textContent = activeModel
+    ? `Active: ${activeModel.name} (${state.backendLabel || 'Local'})`
+    : cachedModel
+      ? `Offline model cached: ${cachedModel.name}`
+      : 'Step 1: Open Models to download an offline AI model (~93 MB)';
+}
+
 // ============================================================================
 // Sentence Splitting & Reassembly
 // ============================================================================
 
-function splitOverlongClause(sentence, maxChars = 360) {
+function splitOverlongClause(sentence, maxChars = IS_MOBILE_CLIENT ? 220 : 360) {
   if (sentence.length <= maxChars) return [sentence];
   const parts = [];
   let remaining = sentence;
@@ -312,10 +474,20 @@ function countSentences(text) {
 function updateInputStats() {
   const text = elements.inputText.value;
   const trimmed = text.trim();
-  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  const hasText = Boolean(trimmed);
+
+  elements.inputEmptyOverlay.hidden = text.length > 0;
+  elements.clearInputBtn.disabled = text.length === 0;
+
+  const words = hasText ? trimmed.split(/\s+/).length : 0;
   const chars = text.length;
-  const sentences = trimmed ? countSentences(text) : 0;
+  const sentences = hasText ? countSentences(text) : 0;
   elements.inputStats.textContent = `${words} word${words === 1 ? '' : 's'} • ${chars} char${chars === 1 ? '' : 's'} • ${sentences} sentence${sentences === 1 ? '' : 's'}`;
+
+  updateFlowGuide();
+  if (!state.outputText.trim()) {
+    renderOutputSurface();
+  }
 }
 
 function updateOutputStats(text, diffCounts = null) {
@@ -326,9 +498,16 @@ function updateOutputStats(text, diffCounts = null) {
 
   if (diffCounts && state.diffView && trimmed) {
     elements.diffLegend.hidden = false;
-    elements.diffSummary.textContent = `+${diffCounts.added} added · -${diffCounts.removed} removed`;
+    if (diffCounts.added === 0 && diffCounts.removed === 0) {
+      elements.diffSummary.textContent = '✓ No changes suggested';
+      elements.diffSummary.classList.add('is-clean');
+    } else {
+      elements.diffSummary.textContent = `+${diffCounts.added} added · -${diffCounts.removed} removed`;
+      elements.diffSummary.classList.remove('is-clean');
+    }
   } else {
     elements.diffLegend.hidden = true;
+    elements.diffSummary.classList.remove('is-clean');
   }
 }
 
@@ -341,7 +520,6 @@ function tokenizeForDiff(text) {
 }
 
 function computeTokenDiff(oldTokens, newTokens) {
-  // Trim identical prefix/suffix tokens in O(n) first.
   let start = 0;
   while (
     start < oldTokens.length &&
@@ -373,7 +551,6 @@ function computeTokenDiff(oldTokens, newTokens) {
   } else if (n === 0 && m > 0) {
     for (const tok of a) ops.push({ type: 'del', value: tok });
   } else if (m * n <= 220000) {
-    // Standard LCS DP using compact typed array for minimal GC pressure.
     const cols = n + 1;
     const dp = new Uint32Array((m + 1) * cols);
     for (let i = m - 1; i >= 0; i--) {
@@ -408,7 +585,6 @@ function computeTokenDiff(oldTokens, newTokens) {
     while (i < m) ops.push({ type: 'del', value: a[i++] });
     while (j < n) ops.push({ type: 'ins', value: b[j++] });
   } else {
-    // Fallback for huge multi-thousand-word single-block edits so UI never freezes.
     for (const tok of a) ops.push({ type: 'del', value: tok });
     for (const tok of b) ops.push({ type: 'ins', value: tok });
   }
@@ -417,7 +593,6 @@ function computeTokenDiff(oldTokens, newTokens) {
     ops.push({ type: 'eq', value: oldTokens[i] });
   }
 
-  // Coalesce adjacent operations of the same type for clean rendering.
   const merged = [];
   for (const op of ops) {
     if (merged.length > 0 && merged[merged.length - 1].type === op.type) {
@@ -427,6 +602,64 @@ function computeTokenDiff(oldTokens, newTokens) {
     }
   }
   return merged;
+}
+
+function buildContextualEmptyState() {
+  const card = document.createElement('div');
+  card.className = 'empty-state-card';
+
+  const title = document.createElement('p');
+  title.className = 'empty-title';
+
+  const desc = document.createElement('p');
+  desc.className = 'empty-desc';
+
+  const ctaRow = document.createElement('div');
+  ctaRow.className = 'empty-cta-row';
+
+  const activeModel = state.catalog.find((m) => m.id === state.activeModelId);
+  const cachedModel = getCachedPreferredModel();
+  const hasDraft = Boolean(elements.inputText.value.trim());
+
+  if (!activeModel && !cachedModel) {
+    title.textContent = 'Step 1: Download a local AI model';
+    desc.textContent =
+      'OffDraft never downloads large files automatically. Open Models to download ~93 MB once so everything runs offline in your browser.';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.textContent = 'Open Models Manager';
+    btn.addEventListener('click', openModelsModal);
+    ctaRow.appendChild(btn);
+  } else if (!activeModel && cachedModel) {
+    title.textContent = 'Offline model is ready in browser cache';
+    desc.textContent = `${cachedModel.name} is already stored on your device. Load it into memory to start checking and rewriting offline.`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.textContent = `Load ${cachedModel.name}`;
+    btn.disabled = Boolean(state.busyModelId);
+    btn.addEventListener('click', () => startModelPrepare(cachedModel.id, 'load'));
+    ctaRow.appendChild(btn);
+  } else if (!hasDraft) {
+    title.textContent = 'Step 2: Enter your draft on the left';
+    desc.textContent =
+      'Type or paste an essay, email, or paragraph on the left—or click a quick sample chip inside the draft box.';
+  } else {
+    title.textContent = 'Ready to check & rewrite locally';
+    desc.textContent =
+      'Pick a mode above (Grammar Check, Paraphrase, Formal, Simplify, or Fluency) and run your draft—zero data leaves your device.';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.textContent = 'Check & Rewrite Now';
+    btn.addEventListener('click', triggerRewrite);
+    ctaRow.appendChild(btn);
+  }
+
+  card.append(title, desc);
+  if (ctaRow.childElementCount > 0) card.appendChild(ctaRow);
+  return card;
 }
 
 function renderOutputSurface() {
@@ -439,22 +672,17 @@ function renderOutputSurface() {
   elements.exportMdBtn.disabled = !hasOutput;
 
   if (!hasOutput) {
-    elements.outputSurface.innerHTML = `
-      <div class="empty-state">
-        <p class="empty-title">Local AI output appears here</p>
-        <ol class="empty-steps">
-          <li>Click <strong>Models</strong> above and choose a local model to download once.</li>
-          <li>Type or paste your essay on the left (auto-saved only on this device).</li>
-          <li>Pick a mode and click <strong>Check &amp; Rewrite</strong> &mdash; even with Wi-Fi off.</li>
-        </ol>
-      </div>`;
+    state.lastDiffCounts = null;
+    elements.outputSurface.replaceChildren(buildContextualEmptyState());
     updateOutputStats('');
+    updateFlowGuide();
     return;
   }
 
   if (!state.diffView) {
     elements.outputSurface.textContent = output;
     updateOutputStats(output);
+    updateFlowGuide();
     return;
   }
 
@@ -482,8 +710,10 @@ function renderOutputSurface() {
     }
   }
 
+  state.lastDiffCounts = { added, removed };
   elements.outputSurface.replaceChildren(fragment);
-  updateOutputStats(output, { added, removed });
+  updateOutputStats(output, state.lastDiffCounts);
+  updateFlowGuide();
 }
 
 function rebuildStreamingOutput() {
@@ -500,6 +730,13 @@ function rebuildStreamingOutput() {
   }
   state.outputText = combined;
   renderOutputSurface();
+}
+
+function applyViewModeButtons() {
+  elements.diffToggleBtn.classList.toggle('is-active', state.diffView);
+  elements.diffToggleBtn.setAttribute('aria-pressed', String(state.diffView));
+  elements.cleanToggleBtn.classList.toggle('is-active', !state.diffView);
+  elements.cleanToggleBtn.setAttribute('aria-pressed', String(!state.diffView));
 }
 
 // ============================================================================
@@ -564,8 +801,9 @@ function renderModelsCatalog() {
   const fragment = document.createDocumentFragment();
 
   for (const model of state.catalog) {
+    const isRecommended = model.id === 'TeXlyre/grammar-t5-small-onnx';
     const card = document.createElement('article');
-    card.className = `model-card${model.active ? ' is-active' : ''}`;
+    card.className = `model-card${model.active ? ' is-active' : isRecommended ? ' is-recommended' : ''}`;
     card.dataset.modelId = model.id;
 
     const top = document.createElement('div');
@@ -581,7 +819,7 @@ function renderModelsCatalog() {
     titleRow.appendChild(nameEl);
 
     const tierBadge = document.createElement('span');
-    tierBadge.className = 'badge badge-muted';
+    tierBadge.className = isRecommended ? 'badge badge-privacy' : 'badge badge-muted';
     tierBadge.textContent = model.tier;
     titleRow.appendChild(tierBadge);
 
@@ -637,19 +875,34 @@ function renderModelsCatalog() {
         : 'Grammar & Fluency';
     badges.appendChild(modesBadge);
 
+    if (IS_MOBILE_CLIENT && model.mobileSafe === false) {
+      const mobileWarnBadge = document.createElement('span');
+      mobileWarnBadge.className = 'badge badge-status';
+      mobileWarnBadge.dataset.state = 'cached';
+      mobileWarnBadge.textContent = 'Desktop Only (High RAM)';
+      badges.appendChild(mobileWarnBadge);
+    }
+
     const actions = document.createElement('div');
     actions.className = 'model-actions';
 
     const isAnyBusy = Boolean(state.busyModelId) || state.isInferring;
     const isThisDownloading = state.busyModelId === model.id;
+    const blockedOnMobile = IS_MOBILE_CLIENT && model.mobileSafe === false && !model.cached;
 
     if (!model.cached) {
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
       dlBtn.className = 'btn btn-primary btn-sm';
-      dlBtn.textContent = isThisDownloading ? 'Downloading...' : 'Download';
-      dlBtn.disabled = isAnyBusy || !navigator.onLine;
-      if (!navigator.onLine) {
+      dlBtn.textContent = isThisDownloading
+        ? 'Downloading...'
+        : blockedOnMobile
+          ? 'Desktop Only'
+          : 'Download';
+      dlBtn.disabled = isAnyBusy || !navigator.onLine || blockedOnMobile;
+      if (blockedOnMobile) {
+        dlBtn.title = '241 MB models exceed mobile browser RAM caps. Use a ~93 MB model on mobile.';
+      } else if (!navigator.onLine) {
         dlBtn.title = 'Connect online once to download model weights.';
       }
       dlBtn.addEventListener('click', () => startModelPrepare(model.id, 'download'));
@@ -742,6 +995,7 @@ function initWorker() {
       'error'
     );
     updateRunControls();
+    updateFlowGuide();
   };
 
   worker.onmessage = async (event) => {
@@ -757,6 +1011,9 @@ function initWorker() {
           anyCached ? 'Model cached — open Models to Load' : 'Ready to download model'
         );
         updateModeHint();
+        updateRunControls();
+        updateFlowGuide();
+        if (!state.outputText.trim()) renderOutputSurface();
         await refreshStorageEstimate();
         break;
       }
@@ -781,6 +1038,7 @@ function initWorker() {
         );
         renderModelsCatalog();
         updateRunControls();
+        updateFlowGuide();
         break;
       }
 
@@ -793,6 +1051,7 @@ function initWorker() {
         };
         updateTopStatus('downloading', `Downloading model (${(msg.progress || 0).toFixed(0)}%)`);
         renderModelsCatalog();
+        updateFlowGuide();
         break;
       }
 
@@ -807,6 +1066,8 @@ function initWorker() {
         updateBackendDisplay();
         updateModeHint();
         updateRunControls();
+        updateFlowGuide();
+        if (!state.outputText.trim()) renderOutputSurface();
         await refreshStorageEstimate();
         showToast('Model ready locally.', 'success');
 
@@ -822,6 +1083,7 @@ function initWorker() {
         state.backendLabel = msg.backendLabel;
         updateBackendDisplay();
         renderModelsCatalog();
+        updateFlowGuide();
         showToast(`Switched execution backend to ${msg.backendLabel}.`);
         break;
       }
@@ -844,6 +1106,8 @@ function initWorker() {
         }
         updateBackendDisplay();
         updateRunControls();
+        updateFlowGuide();
+        if (!state.outputText.trim()) renderOutputSurface();
         await refreshStorageEstimate();
         showToast('Model cache deleted.');
         break;
@@ -856,6 +1120,8 @@ function initWorker() {
         updateTopStatus('idle', 'Ready to download model');
         updateBackendDisplay();
         updateRunControls();
+        updateFlowGuide();
+        renderOutputSurface();
         await refreshStorageEstimate();
         showToast('All local drafts and cached models wiped.', 'success');
         break;
@@ -877,6 +1143,7 @@ function initWorker() {
         if (msg.runId !== state.activeRunId) return;
         finishRewriteState();
         updateTopStatus('ready', 'Running locally offline');
+        updateFlowGuide();
         break;
       }
 
@@ -884,6 +1151,7 @@ function initWorker() {
         if (msg.runId !== state.activeRunId) return;
         finishRewriteState();
         updateTopStatus('ready', 'Running locally offline');
+        updateFlowGuide();
         showToast('Rewrite cancelled.');
         break;
       }
@@ -905,6 +1173,7 @@ function initWorker() {
           state.activeModelId ? 'ready' : 'error',
           state.activeModelId ? 'Running locally offline' : 'Action failed — check Models'
         );
+        updateFlowGuide();
         showToast(errText, 'error');
         break;
       }
@@ -957,7 +1226,7 @@ function updateRunControls() {
   } else if (state.activeModelId) {
     elements.rewriteBtnLabel.textContent = 'Check & Rewrite';
   } else {
-    const cachedModel = state.catalog.find((m) => m.cached);
+    const cachedModel = getCachedPreferredModel();
     elements.rewriteBtnLabel.textContent = cachedModel
       ? 'Load & Rewrite'
       : 'Check & Rewrite';
@@ -982,9 +1251,7 @@ function triggerRewrite() {
   }
 
   if (!state.activeModelId) {
-    const cachedPreferred =
-      state.catalog.find((m) => m.id === state.preferredModelId && m.cached) ||
-      state.catalog.find((m) => m.cached);
+    const cachedPreferred = getCachedPreferredModel();
 
     if (cachedPreferred) {
       state.pendingAutoRunAfterLoad = true;
@@ -1014,6 +1281,7 @@ function triggerRewrite() {
 
   updateRunControls();
   updateTopStatus('working', 'Running locally offline...');
+  updateFlowGuide();
   elements.inferenceProgress.hidden = false;
   elements.inferenceProgressLabel.textContent = `Processing sentence 0 of ${sentences.length}...`;
   elements.inferenceProgressPct.textContent = '0%';
@@ -1059,6 +1327,18 @@ function closeModelsModal() {
   }
 }
 
+function openHelpModal() {
+  if (!elements.helpModal.open) {
+    elements.helpModal.showModal();
+  }
+}
+
+function closeHelpModal() {
+  if (elements.helpModal.open) {
+    elements.helpModal.close();
+  }
+}
+
 function openWipeModal() {
   if (!elements.wipeModal.open) {
     elements.wipeModal.showModal();
@@ -1090,6 +1370,8 @@ function performWipeAllLocalData() {
   state.runSourceText = '';
   state.runSegments = [];
   state.runOutputSentences = [];
+  state.lastDiffCounts = null;
+  state.guideHidden = false;
   updateInputStats();
   renderOutputSurface();
   elements.autosaveIndicator.textContent = 'Local data cleared';
@@ -1120,6 +1402,16 @@ function exportOutput(ext) {
   showToast(`Exported offdraft-output.${ext}`, 'success');
 }
 
+function applyDraftSample(key) {
+  const sample = SAMPLE_TEXTS[key];
+  if (!sample) return;
+  elements.inputText.value = sample;
+  writeStorage(STORAGE_KEYS.draft, sample);
+  updateInputStats();
+  elements.autosaveIndicator.textContent = 'Saved locally';
+  elements.inputText.focus();
+}
+
 function bindEvents() {
   window.addEventListener('online', updateNetworkStatus);
   window.addEventListener('offline', updateNetworkStatus);
@@ -1128,6 +1420,32 @@ function bindEvents() {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
     writeStorage(STORAGE_KEYS.theme, next);
+  });
+
+  elements.toggleGuideBtn.addEventListener('click', () => {
+    state.guideHidden = true;
+    writeStorage(STORAGE_KEYS.guideHidden, 'true');
+    applyGuideVisibility();
+  });
+
+  elements.expandGuideBtn.addEventListener('click', () => {
+    state.guideHidden = false;
+    writeStorage(STORAGE_KEYS.guideHidden, 'false');
+    applyGuideVisibility();
+  });
+
+  elements.flowStep1Btn.addEventListener('click', () => {
+    const activeModel = state.catalog.find((m) => m.id === state.activeModelId);
+    const cachedModel = getCachedPreferredModel();
+    if (!activeModel && cachedModel && !state.busyModelId) {
+      startModelPrepare(cachedModel.id, 'load');
+    } else {
+      openModelsModal();
+    }
+  });
+
+  elements.flowStep2Btn.addEventListener('click', () => {
+    applyDraftSample('grammar');
   });
 
   elements.modePills.forEach((btn) => {
@@ -1143,9 +1461,14 @@ function bindEvents() {
         p.classList.toggle('is-active', isSelected);
         p.setAttribute('aria-checked', String(isSelected));
       });
+      updateModeDescription(state.selectedMode);
       updateModeHint();
     });
+
+    btn.addEventListener('mouseenter', () => updateModeDescription(btn.dataset.mode));
+    btn.addEventListener('mouseleave', () => updateModeDescription(state.selectedMode));
   });
+  updateModeDescription(state.selectedMode);
 
   elements.variationSlider.value = String(state.variation);
   elements.variationLabel.textContent = VARIATION_LABELS[state.variation] || '2 · Light';
@@ -1180,14 +1503,30 @@ function bindEvents() {
   });
 
   elements.sampleBtns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const sample = SAMPLE_TEXTS[btn.dataset.sample];
-      if (!sample) return;
-      elements.inputText.value = sample;
-      writeStorage(STORAGE_KEYS.draft, sample);
+    btn.addEventListener('click', () => applyDraftSample(btn.dataset.sample));
+  });
+
+  elements.pasteInputBtn.addEventListener('click', async () => {
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      elements.inputText.focus();
+      showToast('Use Ctrl/Cmd + V to paste into the draft box.');
+      return;
+    }
+    try {
+      const clipText = await navigator.clipboard.readText();
+      if (!clipText) {
+        showToast('Clipboard is empty.');
+        return;
+      }
+      elements.inputText.value = clipText;
+      writeStorage(STORAGE_KEYS.draft, clipText);
       updateInputStats();
       elements.autosaveIndicator.textContent = 'Saved locally';
-    });
+      showToast('Pasted from clipboard.', 'success');
+    } catch {
+      elements.inputText.focus();
+      showToast('Clipboard read blocked — press Ctrl/Cmd + V in the draft box.');
+    }
   });
 
   elements.clearInputBtn.addEventListener('click', () => {
@@ -1198,13 +1537,18 @@ function bindEvents() {
     elements.inputText.focus();
   });
 
-  elements.diffToggleBtn.classList.toggle('is-active', state.diffView);
-  elements.diffToggleBtn.setAttribute('aria-pressed', String(state.diffView));
+  applyViewModeButtons();
   elements.diffToggleBtn.addEventListener('click', () => {
-    state.diffView = !state.diffView;
-    writeStorage(STORAGE_KEYS.diff, state.diffView);
-    elements.diffToggleBtn.classList.toggle('is-active', state.diffView);
-    elements.diffToggleBtn.setAttribute('aria-pressed', String(state.diffView));
+    state.diffView = true;
+    writeStorage(STORAGE_KEYS.diff, 'true');
+    applyViewModeButtons();
+    renderOutputSurface();
+  });
+
+  elements.cleanToggleBtn.addEventListener('click', () => {
+    state.diffView = false;
+    writeStorage(STORAGE_KEYS.diff, 'false');
+    applyViewModeButtons();
     renderOutputSurface();
   });
 
@@ -1212,6 +1556,11 @@ function bindEvents() {
     if (!state.outputText.trim()) return;
     try {
       await navigator.clipboard.writeText(state.outputText);
+      elements.copyOutputBtn.textContent = 'Copied ✓';
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = setTimeout(() => {
+        elements.copyOutputBtn.textContent = 'Copy';
+      }, 1600);
       showToast('Copied output to clipboard.', 'success');
     } catch {
       showToast('Clipboard permission blocked.', 'error');
@@ -1248,6 +1597,13 @@ function bindEvents() {
     if (event.target === elements.modelsModal) closeModelsModal();
   });
 
+  elements.openHelpBtn.addEventListener('click', openHelpModal);
+  elements.closeHelpBtn.addEventListener('click', closeHelpModal);
+  elements.closeHelpDoneBtn.addEventListener('click', closeHelpModal);
+  elements.helpModal.addEventListener('click', (event) => {
+    if (event.target === elements.helpModal) closeHelpModal();
+  });
+
   elements.wipeDataBtn.addEventListener('click', openWipeModal);
   elements.modalWipeBtn.addEventListener('click', openWipeModal);
   elements.closeWipeBtn.addEventListener('click', closeWipeModal);
@@ -1266,8 +1622,12 @@ async function registerAppServiceWorker() {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
 
   const coepCredentialless = !(window.chrome || window.netscape);
-  const sendCoepPref = () => {
+  const sendSwPrefs = () => {
     if (navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({
+        type: 'setIsolation',
+        value: !IS_MOBILE_CLIENT
+      });
       navigator.serviceWorker.controller.postMessage({
         type: 'coepCredentialless',
         value: coepCredentialless
@@ -1275,13 +1635,14 @@ async function registerAppServiceWorker() {
     }
   };
 
-  navigator.serviceWorker.addEventListener('controllerchange', sendCoepPref);
+  navigator.serviceWorker.addEventListener('controllerchange', sendSwPrefs);
 
   const doRegister = async () => {
     try {
       const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
       const target = reg.active || navigator.serviceWorker.controller;
       if (target) {
+        target.postMessage({ type: 'setIsolation', value: !IS_MOBILE_CLIENT });
         target.postMessage({ type: 'coepCredentialless', value: coepCredentialless });
       }
     } catch {
@@ -1289,10 +1650,9 @@ async function registerAppServiceWorker() {
     }
   };
 
-  if (window.crossOriginIsolated) {
+  if (IS_MOBILE_CLIENT || window.crossOriginIsolated) {
     await doRegister();
   } else {
-    // Allow coi-serviceworker.js in <head> to finish initial reload before upgrading to sw.js.
     setTimeout(doRegister, 1800);
   }
 }
@@ -1301,6 +1661,7 @@ async function registerAppServiceWorker() {
 bindEvents();
 updateNetworkStatus();
 updateRunControls();
+updateFlowGuide();
 renderOutputSurface();
 initWorker();
 registerAppServiceWorker();

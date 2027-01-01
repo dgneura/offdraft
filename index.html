@@ -62,6 +62,36 @@
     })();
   </script>
 
+  <!-- Configure COI safely: enable on desktop for multi-threaded WASM, skip on mobile to avoid OOM/reload crashes -->
+  <script>
+    (function () {
+      var ua = navigator.userAgent || '';
+      var isMobile =
+        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua) ||
+        (navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua));
+      var reloadKey = 'offdraft:coiReloaded';
+      var alreadyReloaded = false;
+      try {
+        alreadyReloaded = sessionStorage.getItem(reloadKey) === '1';
+      } catch (e) {}
+
+      window.coi = {
+        shouldRegister: function () {
+          return !isMobile && !alreadyReloaded;
+        },
+        shouldDeregister: function () {
+          return false;
+        },
+        doReload: function () {
+          try {
+            sessionStorage.setItem(reloadKey, '1');
+          } catch (e) {}
+          window.location.reload();
+        }
+      };
+    })();
+  </script>
+
   <!-- Enable Cross-Origin Isolation (COOP/COEP) on GitHub Pages for multi-threaded WASM -->
   <script src="./coi-serviceworker.js"></script>
   <link rel="stylesheet" href="./styles.css">
@@ -71,11 +101,11 @@
     <header class="topbar">
       <div class="brand-group">
         <a href="./" class="brand-mark" aria-label="OffDraft Home">
-          <img src="./icons/icon.svg" alt="" width="34" height="34" class="brand-icon">
+          <img src="./icons/icon.svg" alt="" width="38" height="38" class="brand-icon">
           <div>
             <div class="brand-title-row">
               <h1 class="brand-name">OffDraft</h1>
-              <span class="badge badge-privacy" title="All inference runs in your browser via WebGPU or WebAssembly">
+              <span class="badge badge-privacy" title="All inference runs locally in your browser via WebGPU or WebAssembly">
                 <svg viewBox="0 0 20 20" width="13" height="13" fill="currentColor" aria-hidden="true">
                   <path fill-rule="evenodd" d="M10 1.5l6.5 2.6v4.8c0 4.3-2.8 8.1-6.5 9.6-3.7-1.5-6.5-5.3-6.5-9.6V4.1L10 1.5zm2.8 6.4a.75.75 0 00-1.06-1.06L9.25 9.33 8.26 8.34a.75.75 0 00-1.06 1.06l1.52 1.52a.75.75 0 001.06 0l3.02-3.02z" clip-rule="evenodd"/>
                 </svg>
@@ -106,6 +136,12 @@
             <span id="models-count-pill" class="pill-mini" hidden></span>
           </button>
 
+          <button type="button" id="open-help-btn" class="btn btn-icon" aria-label="How OffDraft works and keyboard shortcuts" title="Quick guide &amp; shortcuts">
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-3a1 1 0 00-.867.5 1 1 0 11-1.731-1A3 3 0 0113 8a3.001 3.001 0 01-2 2.83V11a1 1 0 11-2 0v-1a1 1 0 011-1 1 1 0 100-2zm0 8a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/>
+            </svg>
+          </button>
+
           <button type="button" id="theme-toggle-btn" class="btn btn-icon" aria-label="Toggle light or dark theme" title="Toggle light / dark theme">
             <svg class="icon-sun" viewBox="0 0 20 20" width="17" height="17" fill="currentColor" aria-hidden="true">
               <path d="M10 3.25a.75.75 0 01.75.75v1a.75.75 0 01-1.5 0V4a.75.75 0 01.75-.75zm0 11a.75.75 0 01.75.75v1a.75.75 0 01-1.5 0v-1a.75.75 0 01.75-.75zM4 9.25a.75.75 0 010 1.5H3a.75.75 0 010-1.5h1zm13 0a.75.75 0 010 1.5h-1a.75.75 0 010-1.5h1zM5.64 5.64a.75.75 0 011.06 0l.7.7a.75.75 0 11-1.06 1.06l-.7-.7a.75.75 0 010-1.06zm7.66 7.66a.75.75 0 011.06 0l.7.7a.75.75 0 11-1.06 1.06l-.7-.7a.75.75 0 010-1.06zm1.06-7.66a.75.75 0 010 1.06l-.7.7a.75.75 0 11-1.06-1.06l.7-.7a.75.75 0 011.06 0zm-7.66 7.66a.75.75 0 010 1.06l-.7.7a.75.75 0 11-1.06-1.06l.7-.7a.75.75 0 011.06 0zM10 6.5a3.5 3.5 0 100 7 3.5 3.5 0 000-7z"/>
@@ -122,15 +158,77 @@
       </div>
     </header>
 
+    <!-- Guided 3-Step Flow Strip -->
+    <section id="flow-guide" class="flow-guide" aria-label="Getting started workflow">
+      <div class="flow-steps">
+        <div id="flow-step-1" class="flow-step is-current">
+          <span class="flow-step-num" id="flow-num-1">1</span>
+          <div class="flow-step-body">
+            <div class="flow-step-title">Get Local AI</div>
+            <div class="flow-step-sub" id="flow-sub-1">Download once (~93 MB) for offline use</div>
+          </div>
+          <button type="button" id="flow-step-1-btn" class="btn btn-primary btn-xs">Choose Model</button>
+        </div>
+
+        <div class="flow-arrow" aria-hidden="true">&rarr;</div>
+
+        <div id="flow-step-2" class="flow-step">
+          <span class="flow-step-num" id="flow-num-2">2</span>
+          <div class="flow-step-body">
+            <div class="flow-step-title">Write or Paste Draft</div>
+            <div class="flow-step-sub" id="flow-sub-2">Saved only in your browser</div>
+          </div>
+          <button type="button" id="flow-step-2-btn" class="btn btn-secondary btn-xs">Try Sample</button>
+        </div>
+
+        <div class="flow-arrow" aria-hidden="true">&rarr;</div>
+
+        <div id="flow-step-3" class="flow-step">
+          <span class="flow-step-num" id="flow-num-3">3</span>
+          <div class="flow-step-body">
+            <div class="flow-step-title">Check &amp; Review Diff</div>
+            <div class="flow-step-sub" id="flow-sub-3">Pick a mode and click Check &amp; Rewrite</div>
+          </div>
+        </div>
+      </div>
+
+      <button type="button" id="toggle-guide-btn" class="btn btn-ghost btn-sm flow-dismiss-btn" title="Collapse or expand workflow steps">
+        Hide Guide
+      </button>
+    </section>
+
+    <div id="flow-collapsed-bar" class="flow-collapsed-bar" hidden>
+      <span class="flow-collapsed-text" id="flow-collapsed-summary">Local workflow ready</span>
+      <button type="button" id="expand-guide-btn" class="btn btn-ghost btn-sm">Show 3-Step Guide</button>
+    </div>
+
     <section class="controls-bar" aria-label="Rewriting controls">
       <div class="modes-wrapper">
-        <span class="control-label">Mode</span>
+        <div class="modes-header-row">
+          <span class="control-label">Writing Mode</span>
+          <span id="mode-description" class="mode-description">Fixes spelling, verb agreement, and punctuation while keeping your voice.</span>
+        </div>
         <div class="mode-pills" role="radiogroup" aria-label="Writing mode">
-          <button type="button" class="mode-pill is-active" data-mode="grammar" role="radio" aria-checked="true">Grammar Check</button>
-          <button type="button" class="mode-pill" data-mode="paraphrase" role="radio" aria-checked="false">Paraphrase</button>
-          <button type="button" class="mode-pill" data-mode="formal" role="radio" aria-checked="false">Formal</button>
-          <button type="button" class="mode-pill" data-mode="simplify" role="radio" aria-checked="false">Simplify</button>
-          <button type="button" class="mode-pill" data-mode="fluency" role="radio" aria-checked="false">Fluency</button>
+          <button type="button" class="mode-pill is-active" data-mode="grammar" role="radio" aria-checked="true">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
+            Grammar Check
+          </button>
+          <button type="button" class="mode-pill" data-mode="paraphrase" role="radio" aria-checked="false">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clip-rule="evenodd"/></svg>
+            Paraphrase
+          </button>
+          <button type="button" class="mode-pill" data-mode="formal" role="radio" aria-checked="false">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M6 6V5a3 3 0 013-3h2a3 3 0 013 3v1h2a2 2 0 012 2v3.57A22.952 22.952 0 0110 13a22.95 22.95 0 01-8-1.43V8a2 2 0 012-2h2zm2-1a1 1 0 011-1h2a1 1 0 011 1v1H8V5zm1 5a1 1 0 011-1h.01a1 1 0 110 2H10a1 1 0 01-1-1z" clip-rule="evenodd"/><path d="M2 13.692V16a2 2 0 002 2h12a2 2 0 002-2v-2.308A24.974 24.974 0 0110 15c-2.796 0-5.487-.46-8-1.308z"/></svg>
+            Formal
+          </button>
+          <button type="button" class="mode-pill" data-mode="simplify" role="radio" aria-checked="false">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M11.3 1.046A1 1 0 0112 2v5h4a1 1 0 01.82 1.573l-7 10A1 1 0 018 18v-5H4a1 1 0 01-.82-1.573l7-10a1 1 0 011.12-.38z" clip-rule="evenodd"/></svg>
+            Simplify
+          </button>
+          <button type="button" class="mode-pill" data-mode="fluency" role="radio" aria-checked="false">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M17.414 2.586a2 2 0 00-2.828 0L7 10.172V13h2.828l7.586-7.586a2 2 0 000-2.828z"/><path fill-rule="evenodd" d="M2 6a2 2 0 012-2h4a1 1 0 010 2H4v10h10v-4a1 1 0 112 0v4a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" clip-rule="evenodd"/></svg>
+            Fluency
+          </button>
         </div>
         <p id="mode-model-hint" class="mode-hint" hidden></p>
       </div>
@@ -142,10 +240,16 @@
             <span id="variation-label" class="variation-value">2 &middot; Light</span>
           </label>
           <input id="variation-slider" type="range" min="1" max="5" step="1" value="2" aria-label="Variation level from 1 to 5">
+          <div class="slider-ticks" aria-hidden="true">
+            <span>Exact</span>
+            <span>Balanced</span>
+            <span>Bold</span>
+          </div>
         </div>
 
         <div class="run-buttons">
-          <button type="button" id="rewrite-btn" class="btn btn-primary">
+          <button type="button" id="rewrite-btn" class="btn btn-primary btn-lg">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5 2a1 1 0 011 1v1h1a1 1 0 010 2H6v1a1 1 0 01-2 0V6H3a1 1 0 010-2h1V3a1 1 0 011-1zm0 10a1 1 0 011 1v1h1a1 1 0 110 2H6v1a1 1 0 11-2 0v-1H3a1 1 0 110-2h1v-1a1 1 0 011-1zM12 2a1 1 0 01.967.744L14.146 7.2 17.5 8.134a1 1 0 010 1.932l-3.354.934-1.179 4.456a1 1 0 01-1.934 0L9.854 11 6.5 10.066a1 1 0 010-1.932L9.854 7.2l1.179-4.456A1 1 0 0112 2z" clip-rule="evenodd"/></svg>
             <span id="rewrite-btn-label">Check &amp; Rewrite</span>
           </button>
           <button type="button" id="cancel-btn" class="btn btn-secondary" hidden>Cancel</button>
@@ -158,27 +262,38 @@
       <section class="pane pane-input" aria-labelledby="input-pane-title">
         <div class="pane-header">
           <div class="pane-title-group">
+            <span class="pane-step-badge">1</span>
             <h2 id="input-pane-title" class="pane-title">Your Draft</h2>
             <span id="autosave-indicator" class="autosave-pill">Saved locally</span>
           </div>
           <div class="pane-actions">
-            <button type="button" class="btn btn-ghost btn-sm sample-btn" data-sample="grammar">Sample: Grammar</button>
-            <button type="button" class="btn btn-ghost btn-sm sample-btn" data-sample="essay">Sample: Essay</button>
-            <button type="button" id="clear-input-btn" class="btn btn-ghost btn-sm">Clear</button>
+            <button type="button" id="paste-input-btn" class="btn btn-ghost btn-sm" title="Paste text from clipboard">Paste</button>
+            <button type="button" id="clear-input-btn" class="btn btn-ghost btn-sm" disabled>Clear</button>
           </div>
         </div>
 
-        <textarea
-          id="input-text"
-          class="editor-textarea"
-          placeholder="Paste or type your paragraph or essay here...&#10;&#10;Tip: Open 'Models' in the top bar to download a compact ~93 MB AI model once. After that, OffDraft works completely offline in your browser."
-          aria-label="Draft text input"
-          spellcheck="true"
-        ></textarea>
+        <div class="input-body-wrap">
+          <textarea
+            id="input-text"
+            class="editor-textarea"
+            placeholder="Start typing or paste your essay, email, or paragraph here..."
+            aria-label="Draft text input"
+            spellcheck="true"
+          ></textarea>
+
+          <div id="input-empty-overlay" class="input-empty-overlay">
+            <p class="overlay-heading">Need text to test? Pick a quick sample:</p>
+            <div class="sample-chips">
+              <button type="button" class="btn btn-secondary btn-sm sample-btn" data-sample="grammar">Sample: Grammar Errors</button>
+              <button type="button" class="btn btn-secondary btn-sm sample-btn" data-sample="essay">Sample: Academic Essay</button>
+              <button type="button" class="btn btn-secondary btn-sm sample-btn" data-sample="email">Sample: Casual Email</button>
+            </div>
+          </div>
+        </div>
 
         <div class="pane-footer">
           <div id="input-stats" class="stats-text">0 words &bull; 0 chars &bull; 0 sentences</div>
-          <div class="shortcut-hint"><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> to run</div>
+          <div class="shortcut-hint"><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> to rewrite</div>
         </div>
       </section>
 
@@ -186,15 +301,21 @@
       <section class="pane pane-output" aria-labelledby="output-pane-title">
         <div class="pane-header">
           <div class="pane-title-group">
+            <span class="pane-step-badge">2</span>
             <h2 id="output-pane-title" class="pane-title">Suggested Output</h2>
             <span id="active-model-chip" class="model-chip" hidden></span>
           </div>
           <div class="pane-actions">
-            <button type="button" id="diff-toggle-btn" class="btn btn-toggle btn-sm is-active" aria-pressed="true" title="Highlight word-level additions and deletions">
-              Diff View
-            </button>
+            <div class="segmented-control" role="group" aria-label="Output view mode">
+              <button type="button" id="diff-toggle-btn" class="seg-btn is-active" aria-pressed="true" title="Highlight word-level additions and deletions">
+                Diff View
+              </button>
+              <button type="button" id="clean-toggle-btn" class="seg-btn" aria-pressed="false" title="Show clean rewritten text without highlights">
+                Clean Text
+              </button>
+            </div>
             <button type="button" id="copy-output-btn" class="btn btn-ghost btn-sm" disabled>Copy</button>
-            <button type="button" id="accept-output-btn" class="btn btn-ghost btn-sm" disabled title="Replace your draft with this output">Accept Changes</button>
+            <button type="button" id="accept-output-btn" class="btn btn-accept btn-sm" disabled title="Replace your draft with this output">Accept Changes</button>
             <div class="export-group">
               <button type="button" id="export-txt-btn" class="btn btn-ghost btn-sm" disabled title="Download as .txt">.txt</button>
               <button type="button" id="export-md-btn" class="btn btn-ghost btn-sm" disabled title="Download as .md">.md</button>
@@ -213,14 +334,7 @@
         </div>
 
         <div id="output-surface" class="output-surface" aria-live="polite" tabindex="0">
-          <div class="empty-state">
-            <p class="empty-title">Local AI output appears here</p>
-            <ol class="empty-steps">
-              <li>Click <strong>Models</strong> above and choose a local model to download once.</li>
-              <li>Type or paste your essay on the left (auto-saved only on this device).</li>
-              <li>Pick a mode and click <strong>Check &amp; Rewrite</strong> &mdash; even with Wi-Fi off.</li>
-            </ol>
-          </div>
+          <!-- Populated dynamically with contextual empty state or live output -->
         </div>
 
         <div class="pane-footer">
@@ -260,6 +374,14 @@
         <button type="button" id="close-models-btn" class="btn btn-icon" aria-label="Close Models modal">&times;</button>
       </div>
 
+      <div class="offline-explainer">
+        <span><strong>1.</strong> Pick a model &amp; download once</span>
+        <span aria-hidden="true">&rarr;</span>
+        <span><strong>2.</strong> Cached inside your browser</span>
+        <span aria-hidden="true">&rarr;</span>
+        <span><strong>3.</strong> Works even with Wi-Fi off</span>
+      </div>
+
       <div class="storage-panel">
         <div class="storage-row">
           <span id="storage-estimate-text">Checking browser storage quota...</span>
@@ -282,6 +404,38 @@
       <div class="modal-footer">
         <button type="button" id="refresh-models-btn" class="btn btn-secondary">Refresh Sizes &amp; Cache</button>
         <button type="button" id="modal-wipe-btn" class="btn btn-danger-ghost">Wipe All Local Data</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Quick Help & Shortcuts Modal -->
+  <dialog id="help-modal" class="modal modal-sm" aria-labelledby="help-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="help-modal-title" class="modal-title">How OffDraft Works</h2>
+        <button type="button" id="close-help-btn" class="btn btn-icon" aria-label="Close help dialog">&times;</button>
+      </div>
+      <div class="modal-body help-body">
+        <div class="help-section">
+          <h3>3-Step Offline Workflow</h3>
+          <ol class="help-list">
+            <li><strong>Download a model once:</strong> Open <em>Models</em> and download <code>Grammar T5-Small</code> (~93 MB). It stays saved in browser storage.</li>
+            <li><strong>Draft privately:</strong> Paste or type your writing. Everything auto-saves locally on your device only.</li>
+            <li><strong>Review changes:</strong> Use <em>Diff View</em> to inspect <del class="diff-del">removed</del> and <ins class="diff-ins">added</ins> words, then click <em>Accept Changes</em> or export as <code>.txt</code>/<code>.md</code>.</li>
+          </ol>
+        </div>
+        <div class="help-section">
+          <h3>Tips &amp; Shortcuts</h3>
+          <ul class="help-list">
+            <li><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Enter</kbd> — Run grammar check / rewrite</li>
+            <li><kbd>Esc</kbd> — Close open dialogs</li>
+            <li><strong>Lower variation (1–2):</strong> Best for accurate grammar fixes.</li>
+            <li><strong>Higher variation (3–5):</strong> Better for fresh paraphrasing ideas.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="close-help-done-btn" class="btn btn-primary">Got It</button>
       </div>
     </div>
   </dialog>

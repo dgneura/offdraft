@@ -9,7 +9,7 @@
  *    ModelRegistry and `transformers-cache` handle large files and progress natively.
  */
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v3';
 const APP_CACHE = `offdraft-shell-${CACHE_VERSION}`;
 const CDN_CACHE = `offdraft-cdn-${CACHE_VERSION}`;
 const TRANSFORMERS_CDN_ASSETS = [
@@ -32,9 +32,15 @@ const APP_SHELL_ASSETS = [
   './LICENSE'
 ];
 
-let coepCredentialless = false;
+const IS_MOBILE_SW =
+  /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+    self.navigator?.userAgent || ''
+  );
 
-function withIsolationHeaders(response, applyIsolation = true) {
+let coepCredentialless = false;
+let isolationEnabled = !IS_MOBILE_SW;
+
+function withIsolationHeaders(response, applyIsolation = isolationEnabled) {
   if (!response || response.status === 0 || !applyIsolation) {
     return response;
   }
@@ -113,18 +119,13 @@ self.addEventListener('message', (event) => {
 
   if (data.type === 'coepCredentialless') {
     coepCredentialless = Boolean(data.value);
+  } else if (data.type === 'setIsolation') {
+    isolationEnabled = Boolean(data.value);
   } else if (data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   } else if (data.type === 'CLEAR_SHELL_CACHE') {
     event.waitUntil(
       Promise.all([caches.delete(APP_CACHE), caches.delete(CDN_CACHE)])
-    );
-  } else if (data.type === 'deregister') {
-    event.waitUntil(
-      self.registration
-        .unregister()
-        .then(() => self.clients.matchAll())
-        .then((clients) => clients.forEach((client) => client.navigate(client.url)))
     );
   }
 });
